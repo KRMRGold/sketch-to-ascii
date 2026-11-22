@@ -45,3 +45,6 @@ Open `index.html` in a modern browser. No build step, backend, account, or AI se
 - [Maintenance v0.9.0](docs/Maintenance-v0.9.0.md)
 
 These are the current working documents. Update them in place according to the established development workflow; use Git history and `git diff` for comparisons rather than creating parallel copies.
+
+- needs a clear button
+- browser memory needs to stay
