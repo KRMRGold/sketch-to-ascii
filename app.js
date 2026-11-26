@@ -10,17 +10,39 @@
   const inkColor = document.getElementById('inkColor');
   const textEditor = document.getElementById('textEditor');
   const canvasWorld = document.querySelector('.canvas-world');
-  const asciiViewport = document.querySelector('.ascii-viewport');
+  const labelEditor = document.getElementById('labelEditor');
+  const saveLabelButton = document.getElementById('saveLabelButton');
+  const canvasSize = document.getElementById('canvasSize');
+  const canvasDimensions = document.getElementById('canvasDimensions');
+  const canvasWidth = document.getElementById('canvasWidth');
+  const canvasHeight = document.getElementById('canvasHeight');
+  const canvasNotice = document.getElementById('canvasNotice');
+  const textSize = document.getElementById('textSize');
+  const textNotice = document.getElementById('textNotice');
+  const shareButton = document.getElementById('shareButton');
+  const copyAsciiButton = document.getElementById('copyAsciiButton');
+  const copyButton = document.getElementById('copyButton');
+  const copyMarkdownButton = document.getElementById('copyMarkdownButton');
+  const narrowLayout = window.matchMedia('(max-width: 900px)');
+  const canvasSizes = {
+    message: { width: 576, height: 360 },
+    square: { width: 720, height: 720 },
+    large: { width: 1200, height: 1600 }
+  };
+  const textSizes = {
+    compact: { columns: 32, rows: 16 },
+    standard: { columns: 72, rows: 28 }
+  };
   let generatedAscii = '';
-  // Fixed drawing coordinate system; keep the bitmap dimensions stable while drawing.
+  let textClipped = false;
 
 
   const state = {
-    tool: 'select',
+    tool: 'freehand',
     objects: [],
     undoStack: [],
     selectedId: null,
-    drawing: false,
+    pointerId: null,
     start: null,
     draft: null,
     moving: false,
@@ -30,14 +52,11 @@
     resizeHandle: null,
     resizeSnapshot: null,
     editingTextId: null,
-    erasing: false,
+    erasePoint: null,
     erasedInGesture: false,
     nextId: 1
   };
 
-  // Conservative plain-text limits: designed to fit typical chat panes without horizontal scrolling.
-  const MAX_GRID_COLUMNS = 72;
-  const MAX_GRID_ROWS = 28;
   const FONT = '16px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 
   function cloneObjects(objects) {
@@ -62,8 +81,8 @@
   function getPoint(event) {
     const rect = canvas.getBoundingClientRect();
     return {
-      x: (event.clientX - rect.left) * (canvas.width / rect.width),
-      y: (event.clientY - rect.top) * (canvas.height / rect.height)
+      x: Math.max(0, Math.min(canvas.width, (event.clientX - rect.left) * canvas.width / rect.width)),
+      y: Math.max(0, Math.min(canvas.height, (event.clientY - rect.top) * canvas.height / rect.height))
     };
   }
 
@@ -75,17 +94,48 @@
     return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) };
   }
 
-  // Structural strokes follow the visible character-grid guide and snap to one axis.
   const DRAW_GRID = 36;
+  const STROKE_HIT_RADIUS = 12;
   function snapGridPoint(point) {
-    return { x: Math.round(point.x / DRAW_GRID) * DRAW_GRID, y: Math.round(point.y / DRAW_GRID) * DRAW_GRID };
+    return {
+      x: Math.min(Math.round(point.x / DRAW_GRID), Math.floor(canvas.width / DRAW_GRID)) * DRAW_GRID,
+      y: Math.min(Math.round(point.y / DRAW_GRID), Math.floor(canvas.height / DRAW_GRID)) * DRAW_GRID
+    };
   }
-  function snapStructuralEndpoint(start, point) {
-    const a = snapGridPoint(start), b = snapGridPoint(point);
-    if (Math.abs(b.x - a.x) >= Math.abs(b.y - a.y)) b.y = a.y;
-    else b.x = a.x;
-    return { start: a, end: b };
+
+  function setCanvasSize({ width, height }) {
+    if (!labelEditor.hidden) finishTextEditing();
+    canvas.width = width;
+    canvas.height = height;
+    canvasWorld.style.setProperty('--canvas-width', width + 'px');
+    updateCanvasLayout();
+    render();
   }
+
+  canvasSize.addEventListener('change', () => {
+    canvasDimensions.hidden = canvasSize.value !== 'custom';
+    if (canvasDimensions.hidden) {
+      setCanvasSize(canvasSizes[canvasSize.value]);
+    } else {
+      canvasWidth.value = canvas.width;
+      canvasHeight.value = canvas.height;
+    }
+  });
+
+  canvasDimensions.addEventListener('submit', event => {
+    event.preventDefault();
+    setCanvasSize({ width: canvasWidth.valueAsNumber, height: canvasHeight.valueAsNumber });
+  });
+
+  textSize.addEventListener('change', render);
+
+  function updateCanvasLayout() {
+    const scale = canvas.clientWidth / canvas.width;
+    canvasWorld.style.setProperty('--grid-step', DRAW_GRID * scale + 'px');
+    if (!labelEditor.hidden) positionTextEditor();
+  }
+
+  new ResizeObserver(updateCanvasLayout).observe(canvas);
 
   function routePoints(object) {
     const a = { x: object.x1, y: object.y1 }, b = { x: object.x2, y: object.y2 };
@@ -191,12 +241,18 @@
     ];
   }
 
-  function findResizeHandle(point) {
-    if (!state.selectedId) return null;
+  function findResizeHandle(point, touchTolerance) {
     const object = getObject(state.selectedId);
     if (!object) return null;
-    const handle = getHandlePoints(getBounds(object), object).find(item => Math.abs(point.x - item.x) <= 9 && Math.abs(point.y - item.y) <= 9);
-    return handle ? handle.name : null;
+    let nearest = null;
+    let nearestDistance = Math.max(9, touchTolerance);
+    for (const handle of getHandlePoints(getBounds(object), object)) {
+      const distance = Math.hypot(point.x - handle.x, point.y - handle.y);
+      if (distance >= nearestDistance) continue;
+      nearest = handle.name;
+      nearestDistance = distance;
+    }
+    return nearest;
   }
 
   function resizeObjectFromSnapshot(object, snapshot, handle, point) {
@@ -238,23 +294,28 @@
     textEditor.value = existingObject ? existingObject.text : '';
     textEditor.dataset.x = String(x);
     textEditor.dataset.y = String(y);
-    const scaleX = canvas.getBoundingClientRect().width / canvas.width;
-    const scaleY = canvas.getBoundingClientRect().height / canvas.height;
-    textEditor.style.left = (x * scaleX) + 'px';
-    textEditor.style.top = (y * scaleY) + 'px';
-    textEditor.style.width = Math.max(60, Math.min(320, existingObject ? getBounds(existingObject).w * scaleX + 24 : 220 * scaleX)) + 'px';
-    textEditor.style.height = Math.max(24, existingObject ? getBounds(existingObject).h * scaleY + 12 : 38 * scaleY) + 'px';
-    textEditor.style.fontSize = ((existingObject ? fontSize(existingObject) : 16) * scaleX) + 'px';
-    textEditor.hidden = false;
+    labelEditor.hidden = false;
+    positionTextEditor();
     textEditor.focus();
     textEditor.setSelectionRange(textEditor.value.length, textEditor.value.length);
   }
 
+  function positionTextEditor() {
+    const { width, height } = canvas.getBoundingClientRect();
+    const inset = 4;
+    const editorWidth = Math.min(280, width - inset * 2);
+    const x = Number(textEditor.dataset.x) * width / canvas.width;
+    const y = Number(textEditor.dataset.y) * height / canvas.height;
+    labelEditor.style.width = editorWidth + 'px';
+    labelEditor.style.left = Math.max(inset, Math.min(x, width - editorWidth - inset)) + 'px';
+    labelEditor.style.top = Math.max(inset, Math.min(y, height - labelEditor.offsetHeight - inset)) + 'px';
+  }
+
   function finishTextEditing(commit = true) {
-    if (textEditor.hidden) return;
+    if (labelEditor.hidden) return;
     const value = textEditor.value;
     const oldId = state.editingTextId;
-    textEditor.hidden = true;
+    labelEditor.hidden = true;
     state.editingTextId = null;
     if (!commit) { render(); return; }
     if (oldId !== null) {
@@ -265,7 +326,7 @@
       }
     } else if (value.trim()) {
       saveUndo();
-      addObject({ type: 'text', x: Number.parseFloat(textEditor.dataset.x), y: Number.parseFloat(textEditor.dataset.y), text: value, font: '16px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' });
+      addObject({ type: 'text', x: Number.parseFloat(textEditor.dataset.x), y: Number.parseFloat(textEditor.dataset.y), text: value, font: FONT });
     }
     render();
   }
@@ -276,6 +337,10 @@
     if (state.draft) drawObject(ctx, state.draft);
     generatedAscii = generateAscii(state.draft ? [...state.objects, state.draft] : state.objects);
     updateAsciiPreview(generatedAscii);
+    canvasNotice.hidden = !state.objects.some(object => {
+      const { x, y, w, h } = getBounds(object);
+      return x < 0 || y < 0 || x + w > canvas.width || y + h > canvas.height;
+    });
   }
 
   function distanceToSegment(point, a, b) {
@@ -286,26 +351,27 @@
     return Math.hypot(point.x - (a.x + t * dx), point.y - (a.y + t * dy));
   }
 
-  function hitTest(point) {
+  function hitTest(point, touchTolerance) {
+    const padding = Math.max(7, touchTolerance);
+    const strokePadding = Math.max(STROKE_HIT_RADIUS, touchTolerance);
     // Prioritize text so overlapping shapes never make labels inaccessible.
     for (let index = state.objects.length - 1; index >= 0; index--) {
       const object = state.objects[index];
       if (object.type !== 'text') continue;
       const b = getBounds(object);
-      if (point.x >= b.x - 7 && point.x <= b.x + b.w + 7 && point.y >= b.y - 7 && point.y <= b.y + b.h + 7) return object;
+      if (point.x >= b.x - padding && point.x <= b.x + b.w + padding && point.y >= b.y - padding && point.y <= b.y + b.h + padding) return object;
     }
     for (let index = state.objects.length - 1; index >= 0; index--) {
       const object = state.objects[index];
-      const b = getBounds(object);
       if (object.type === 'line' || object.type === 'arrow') {
         const route = routePoints(object);
-        for (let i = 1; i < route.length; i++) if (distanceToSegment(point, route[i - 1], route[i]) < 12) return object;
+        for (let i = 1; i < route.length; i++) if (distanceToSegment(point, route[i - 1], route[i]) < strokePadding) return object;
       } else if (object.type === 'freehand') {
-        for (let i = 1; i < object.points.length; i++) {
-          if (distanceToSegment(point, object.points[i - 1], object.points[i]) < 12) return object;
-        }
-        if (object.points.length === 1 && Math.hypot(point.x - object.points[0].x, point.y - object.points[0].y) < 12) return object;
-      } else if (point.x >= b.x - 7 && point.x <= b.x + b.w + 7 && point.y >= b.y - 7 && point.y <= b.y + b.h + 7) return object;
+        if (object.points.some(stamp => Math.hypot(point.x - stamp.x, point.y - stamp.y) < strokePadding)) return object;
+      } else {
+        const b = getBounds(object);
+        if (point.x >= b.x - padding && point.x <= b.x + b.w + padding && point.y >= b.y - padding && point.y <= b.y + b.h + padding) return object;
+      }
     }
     return null;
   }
@@ -327,18 +393,50 @@
 
   function updateAsciiPreview(value = generatedAscii) {
     const empty = !value || value === '(empty drawing)';
-    asciiPreview.textContent = empty ? 'Your ASCII drawing will appear here…' : value;
+    const preview = empty ? 'Your ASCII drawing will appear here…' : value;
+    if (asciiPreview.textContent !== preview) asciiPreview.textContent = preview;
     asciiPreview.classList.toggle('is-empty', empty);
+    copyAsciiButton.disabled = copyButton.disabled = copyMarkdownButton.disabled = shareButton.disabled = empty;
+    textNotice.hidden = !textClipped;
+    if (textClipped) {
+      const message = textSize.value === 'compact'
+        ? 'Some label text was clipped. Try Standard text size.'
+        : 'Some label text was clipped. Try shorter labels.';
+      if (textNotice.textContent !== message) textNotice.textContent = message;
+    }
   }
 
-  function eraseAt(point) {
-    const hit = hitTest(point);
-    if (!hit || !state.erasing) return;
+  function eraseAt(point, touchTolerance, radius) {
+    const hit = hitTest(point, touchTolerance);
+    if (!hit) return false;
     if (!state.erasedInGesture) saveUndo();
     state.erasedInGesture = true;
-    state.objects = state.objects.filter(object => object.id !== hit.id);
     if (state.selectedId === hit.id) state.selectedId = null;
-    render();
+    if (hit.type === 'freehand') {
+      hit.points = hit.points.filter(stamp => Math.hypot(point.x - stamp.x, point.y - stamp.y) >= radius);
+      if (hit.points.length) return true;
+    }
+    state.objects.splice(state.objects.indexOf(hit), 1);
+    return true;
+  }
+
+  function eraseTo(point, touchTolerance) {
+    const previous = state.erasePoint;
+    state.erasePoint = point;
+    const radius = Math.max(STROKE_HIT_RADIUS, touchTolerance);
+    if (!previous) return eraseAt(point, touchTolerance, radius);
+
+    const dx = point.x - previous.x;
+    const dy = point.y - previous.y;
+    // Check along the entire drag so quick swipes do not skip marks.
+    const steps = Math.ceil(Math.hypot(dx, dy) / (radius / 2));
+    let changed = false;
+    for (let step = 1; step <= steps; step++) {
+      const fraction = step / steps;
+      const sample = { x: previous.x + dx * fraction, y: previous.y + dy * fraction };
+      if (eraseAt(sample, touchTolerance, radius)) changed = true;
+    }
+    return changed;
   }
 
   // Resizing panes changes screen space only, never drawing coordinates.
@@ -347,7 +445,7 @@
   if (workspace && workspaceDivider) {
     let splitDrag = null;
     workspaceDivider.addEventListener('pointerdown', event => {
-      if (window.matchMedia('(max-width: 900px)').matches) return;
+      if (narrowLayout.matches || event.button !== 0) return;
       splitDrag = { pointerId: event.pointerId, startX: event.clientX, startWidth: workspace.children[0].getBoundingClientRect().width };
       workspaceDivider.setPointerCapture(event.pointerId);
       event.preventDefault();
@@ -358,7 +456,7 @@
       const minDrawing = 260, minOutput = 280;
       const desired = Math.max(minDrawing, Math.min(total - minOutput - dividerWidth - 16, splitDrag.startWidth + event.clientX - splitDrag.startX));
       const available = Math.max(1, total - dividerWidth - 16);
-      workspace.style.gridTemplateColumns = `${desired}px 10px minmax(${minOutput}px, ${Math.max(minOutput, available - desired)}px)`;
+      setPaneSplit(desired / available);
     });
     const stopSplitDrag = event => {
       if (!splitDrag || splitDrag.pointerId !== event.pointerId) return;
@@ -372,33 +470,42 @@
       event.preventDefault();
       const first = workspace.children[0].getBoundingClientRect().width;
       const next = Math.max(260, Math.min(workspace.clientWidth - 310, first + (event.key === 'ArrowRight' ? 24 : -24)));
-      workspace.style.gridTemplateColumns = `${next}px 10px minmax(280px, 1fr)`;
+      setPaneSplit(next / (workspace.clientWidth - 26));
     });
   }
 
-  updateAsciiPreview();
+  function setPaneSplit(fraction) {
+    workspace.style.setProperty('--workspace-columns', `minmax(260px, ${fraction}fr) 10px minmax(280px, ${1 - fraction}fr)`);
+  }
+
+  function getTouchTolerance(event) {
+    return event.pointerType === 'touch' ? 11 * canvas.width / canvas.clientWidth : 0;
+  }
 
   canvas.addEventListener('pointerdown', event => {
-    // Textarea clicks are for caret placement, not canvas actions.
-    if (textEditor.contains(event.target)) return;
-    if (event.button !== 0) return;
-    // Commit the previous label before handling the next canvas click. Do not
-    // rely solely on blur ordering, which varies with pointer/focus sequences.
-    if (!textEditor.hidden) finishTextEditing(true);
+    if (event.button !== 0 || !event.isPrimary || state.pointerId !== null) return;
+    if (!labelEditor.hidden) finishTextEditing();
     const point = getPoint(event);
+    const touchTolerance = getTouchTolerance(event);
+
+    if (state.tool === 'text') {
+      event.preventDefault();
+      const hit = hitTest(point, touchTolerance);
+      openTextEditor(point, hit?.type === 'text' ? hit : null);
+      return;
+    }
+
     canvas.setPointerCapture(event.pointerId);
     state.start = point;
-    state.drawing = true;
+    state.pointerId = event.pointerId;
 
     if (state.tool === 'eraser') {
-      state.erasing = true;
-      state.erasedInGesture = false;
-      eraseAt(point);
+      if (eraseTo(point, touchTolerance)) render();
       return;
     }
 
     if (state.tool === 'select') {
-      const handle = findResizeHandle(point);
+      const handle = findResizeHandle(point, touchTolerance);
       if (handle) {
         const selected = getObject(state.selectedId);
         saveUndo();
@@ -407,14 +514,7 @@
         state.resizeSnapshot = cloneObjects([selected])[0];
         return;
       }
-      const hit = hitTest(point);
-      if (hit && hit.type === 'text' && event.detail >= 2) {
-        state.drawing = false;
-        state.selectedId = hit.id;
-        openTextEditor(point, hit);
-        render();
-        return;
-      }
+      const hit = hitTest(point, touchTolerance);
       state.selectedId = hit ? hit.id : null;
       if (hit) {
         saveUndo();
@@ -425,13 +525,6 @@
         state.moving = false;
       }
       render();
-      return;
-    }
-
-    if (state.tool === 'text') {
-      event.preventDefault();
-      state.drawing = false;
-      openTextEditor(point);
       return;
     }
 
@@ -447,13 +540,14 @@
       const snapped = snapGridPoint(point); state.start = snapped;
       state.draft = { id: -1, type: state.tool, x1: snapped.x, y1: snapped.y, x2: snapped.x, y2: snapped.y, color: inkColor.value, width: 3 };
     }
+    render();
   });
 
   canvas.addEventListener('pointermove', event => {
-    if (!state.drawing) return;
+    if (event.pointerId !== state.pointerId) return;
     const point = getPoint(event);
-    if (state.tool === 'eraser' && state.erasing) {
-      eraseAt(point);
+    if (state.erasePoint) {
+      if (eraseTo(point, getTouchTolerance(event))) render();
       return;
     }
     if (state.tool === 'select' && state.resizing && state.selectedId && state.resizeSnapshot) {
@@ -510,9 +604,12 @@
     render();
   });
 
-  function finishDrawing() {
-    if (!state.drawing) return;
-    state.drawing = false;
+  function finishDrawing(event) {
+    if (event.pointerId !== state.pointerId) return;
+    state.pointerId = null;
+    if (state.erasePoint && event.type === 'pointerup') {
+      eraseTo(getPoint(event), getTouchTolerance(event));
+    }
     if (state.draft) {
       const draft = state.draft;
       state.draft = null;
@@ -523,7 +620,7 @@
       }
     }
     state.moving = false;
-    state.erasing = false;
+    state.erasePoint = null;
     state.erasedInGesture = false;
     state.resizing = false;
     state.resizeHandle = null;
@@ -537,18 +634,33 @@
     if (event.key === 'Escape') { event.preventDefault(); finishTextEditing(false); }
     else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); finishTextEditing(true); }
   });
-  textEditor.addEventListener('blur', () => finishTextEditing(true));
+  labelEditor.addEventListener('focusout', event => {
+    if (!labelEditor.contains(event.relatedTarget)) finishTextEditing();
+  });
+  saveLabelButton.addEventListener('pointerdown', event => event.preventDefault());
+  saveLabelButton.addEventListener('click', () => finishTextEditing());
 
   canvas.addEventListener('pointerup', finishDrawing);
   canvas.addEventListener('pointercancel', finishDrawing);
-
-  document.querySelectorAll('[data-tool]').forEach(button => {
-    button.addEventListener('click', () => {
-      state.tool = button.dataset.tool;
-      document.querySelectorAll('[data-tool]').forEach(item => item.classList.toggle('active', item === button));
-      canvas.style.cursor = state.tool === 'select' ? 'default' : state.tool === 'text' ? 'text' : state.tool === 'eraser' ? 'not-allowed' : 'crosshair';
-    });
+  canvas.addEventListener('lostpointercapture', finishDrawing);
+  canvas.addEventListener('dblclick', event => {
+    if (state.tool !== 'select') return;
+    const point = getPoint(event);
+    const hit = hitTest(point, 0);
+    if (hit?.type === 'text') openTextEditor(point, hit);
   });
+
+  const toolButtons = document.querySelectorAll('[data-tool]');
+  function selectTool(tool) {
+    state.tool = tool;
+    toolButtons.forEach(button => {
+      const active = button.dataset.tool === tool;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+    canvas.style.cursor = tool === 'select' ? 'default' : tool === 'text' ? 'text' : 'crosshair';
+  }
+  toolButtons.forEach(button => button.addEventListener('click', () => selectTool(button.dataset.tool)));
 
   function getDrawingBounds(objects) {
     const bounds = objects.map(getBounds);
@@ -566,13 +678,14 @@
     // conservative chat-pane limits without stretching extreme aspect ratios.
     const characterAspect = 1.7;
     const ratio = Math.max(0.05, Math.min(24, bounds.w / Math.max(1, bounds.h) * characterAspect));
-    const scale = Math.min(MAX_GRID_ROWS, MAX_GRID_COLUMNS / ratio);
-    const rows = Math.max(1, Math.min(MAX_GRID_ROWS, Math.round(scale)));
-    const columns = Math.max(1, Math.min(MAX_GRID_COLUMNS, Math.round(rows * ratio)));
+    const { columns: maxColumns, rows: maxRows } = textSizes[textSize.value];
+    const scale = Math.min(maxRows, maxColumns / ratio);
+    const rows = Math.max(1, Math.min(maxRows, Math.round(scale)));
+    const columns = Math.max(1, Math.min(maxColumns, Math.round(rows * ratio)));
     return { columns, rows };
   }
 
-  let conversion = { bounds: { x: 0, y: 0, w: 1000, h: 620 }, columns: MAX_GRID_COLUMNS, rows: 36 };
+  let conversion;
 
   function mapPoint(point) {
     const { bounds, columns, rows } = conversion;
@@ -644,7 +757,11 @@
   function putText(grid, point, text) {
     const mapped = mapPoint(point);
     text.split('\n').forEach((line, row) => {
-      for (let i = 0; i < line.length; i++) put(grid, mapped.x + i, mapped.y + row, line[i]);
+      Array.from(line).forEach((char, column) => {
+        const x = mapped.x + column, y = mapped.y + row;
+        if (x < conversion.columns && y < conversion.rows) put(grid, x, y, char);
+        else if (char.trim()) textClipped = true;
+      });
     });
   }
 
@@ -679,15 +796,23 @@
       return;
     }
     if (object.type === 'line' || object.type === 'arrow') {
-      const route = routePoints(object).map(mapPoint);
+      const points = routePoints(object);
+      const route = points.map(mapPoint);
+      let hasVisibleSegment = false;
       for (let i = 1; i < route.length; i++) {
         const a = route[i - 1], b = route[i];
-        if (a.x !== b.x || a.y !== b.y) plotLine(grid, a, b, a.y === b.y ? '-' : '|');
+        if (a.x === b.x && a.y === b.y) continue;
+        hasVisibleSegment = true;
+        plotLine(grid, a, b, a.y === b.y ? '-' : '|');
       }
+      const end = route.at(-1);
+      const dx = points.at(-1).x - points.at(-2).x;
+      const dy = points.at(-1).y - points.at(-2).y;
       if (object.type === 'arrow') {
-        const end = route[route.length - 1], previous = route[route.length - 2];
-        if (end.y === previous.y) put(grid, end.x, end.y, end.x >= previous.x ? '>' : '<');
-        else put(grid, end.x, end.y, end.y >= previous.y ? 'v' : '^');
+        const head = dy === 0 ? (dx >= 0 ? '>' : '<') : (dy > 0 ? 'v' : '^');
+        put(grid, end.x, end.y, head);
+      } else if (!hasVisibleSegment) {
+        putEdge(grid, end.x, end.y, dy === 0 ? ['left', 'right'] : ['up', 'down']);
       }
       return;
     }
@@ -698,8 +823,9 @@
   }
 
   function generateAscii(objects = state.objects) {
-    conversion.bounds = getDrawingBounds(objects);
-    Object.assign(conversion, getGridSize(conversion.bounds));
+    textClipped = false;
+    const bounds = getDrawingBounds(objects);
+    conversion = { bounds, ...getGridSize(bounds) };
     const grid = makeGrid();
     // Text is rendered last so labels remain visible over intersecting shapes.
     objects.filter(object => object.type !== 'text').forEach(object => drawObjectToGrid(grid, object));
@@ -720,52 +846,56 @@
   }
 
   function getCombinedText() {
-    const drawing = generatedAscii || generateAscii();
     const note = descriptor.value.trim();
-    return note ? `${drawing}\n\nDescription:\n${note}` : drawing;
+    return note ? `${generatedAscii}\n\nDescription:\n${note}` : generatedAscii;
   }
 
   async function copyText(text, successMessage) {
-    try {
-      if (navigator.clipboard && window.isSecureContext) {
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
         await navigator.clipboard.writeText(text);
-      } else {
-        const temporary = document.createElement('textarea');
-        temporary.value = text;
-        temporary.style.position = 'fixed';
-        temporary.style.opacity = '0';
-        document.body.appendChild(temporary);
-        temporary.select();
-        const copied = document.execCommand('copy');
-        temporary.remove();
-        if (!copied) throw new Error('Clipboard copy was rejected by the browser.');
+        statusMessage.textContent = successMessage;
+        return;
+      } catch {
+        // Some browsers allow the selection-based copy even if the Clipboard API fails.
       }
+    }
+
+    const temporary = document.createElement('textarea');
+    const previousFocus = document.activeElement;
+    temporary.value = text;
+    temporary.readOnly = true;
+    temporary.style.position = 'fixed';
+    temporary.style.opacity = '0';
+    document.body.appendChild(temporary);
+    try {
+      temporary.select();
+      temporary.setSelectionRange(0, text.length);
+      if (!document.execCommand('copy')) throw new Error('Copy was rejected.');
       statusMessage.textContent = successMessage;
-    } catch (error) {
-      statusMessage.textContent = 'Copy failed. Your browser blocked clipboard access; try allowing clipboard access and copying again.';
+    } catch {
+      statusMessage.textContent = 'Copy was blocked. You can select and copy the drawing in the preview.';
+    } finally {
+      temporary.remove();
+      previousFocus?.focus({ preventScroll: true });
     }
   }
 
-  document.getElementById('copyButton').addEventListener('click', () => {
-    if (!generatedAscii) {
-      generatedAscii = generateAscii();
-      updateAsciiPreview();
+  copyButton.addEventListener('click', () => copyText(getCombinedText(), 'Copied drawing and descriptor.'));
+  copyAsciiButton.addEventListener('click', () => copyText(generatedAscii, 'Copied. Paste it into a message.'));
+
+  shareButton.hidden = typeof navigator.share !== 'function';
+  shareButton.addEventListener('click', async () => {
+    try {
+      await navigator.share({ text: generatedAscii });
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        statusMessage.textContent = 'Sharing is unavailable. Use Copy text to paste the drawing into a message.';
+      }
     }
-    copyText(getCombinedText(), 'Copied drawing and descriptor.');
-  });
-  document.getElementById('copyAsciiButton').addEventListener('click', () => {
-    if (!generatedAscii) {
-      generatedAscii = generateAscii();
-      updateAsciiPreview();
-    }
-    copyText(generatedAscii, 'Copied ASCII.');
   });
 
-  document.getElementById('copyMarkdownButton').addEventListener('click', () => {
-    if (!generatedAscii) {
-      generatedAscii = generateAscii();
-      updateAsciiPreview();
-    }
+  copyMarkdownButton.addEventListener('click', () => {
     const longestBacktickRun = Math.max(0, ...Array.from(generatedAscii.matchAll(/`+/gu), match => match[0].length));
     const fence = '`'.repeat(Math.max(3, longestBacktickRun + 1));
     copyText(`${fence}text\n${generatedAscii}\n${fence}`, 'Copied ASCII in a Markdown code block.');
@@ -777,8 +907,6 @@
     state.objects = [];
     state.selectedId = null;
     render();
-    generatedAscii = '';
-    updateAsciiPreview();
     statusMessage.textContent = 'Canvas cleared.';
   });
   undoButton.addEventListener('click', undo);
@@ -798,5 +926,10 @@
     event.preventDefault();
   });
 
-  render();
+  if (narrowLayout.matches) {
+    canvasSize.value = 'message';
+    textSize.value = 'compact';
+  }
+  selectTool(state.tool);
+  setCanvasSize(canvasSizes[canvasSize.value]);
 })();

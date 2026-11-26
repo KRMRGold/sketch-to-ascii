@@ -7,6 +7,15 @@
 **Target:** `main`  
 **Previous maintenance record:** Earlier records retained in Git history
 
+## Mobile drawing and text sharing candidate (2026-11-26)
+
+- Candidate based on local `main` at `b6a5f2a`. The working copy changes the existing HTML, CSS, JavaScript, and README.
+- The canvas fits the drawing pane while its logical coordinates remain stable on viewport and divider resizes. The Message, Square, Large, and Custom choices change the logical dimensions while retaining existing objects. A notice appears if objects extend outside the canvas.
+- The Draw tool is selected at startup on every screen size. Narrow screens start with Message and Compact text. Desktop starts with Large and Standard text. Copy and browser sharing use the same plain text as the preview. Compact and Standard change text bounds independently of canvas size.
+- The Eraser removes individual X marks and deletes whole shapes or labels. It checks between pointer events and through pointer release, with one Undo entry for the gesture. Simulated mouse and touch regression checks passed for tapping, fast dragging, and undo.
+- **Passed in Node:** JavaScript syntax, markup references, synthetic touch and mouse event handling, drawing across canvas sizes, overflow notices, undo, labels, junctions, and copy/share payloads and fallback paths using API stubs. Responsive CSS was inspected at source level.
+- **Browser verification blocked:** Headless Chrome failed to start its rendering process, and the in-app browser blocked opening the local file. Rendered layout, physical-device input, native sharing, and message-app formatting remain unverified.
+
 ## Request
 
 - Improve broken intersections between rectangles and lines.

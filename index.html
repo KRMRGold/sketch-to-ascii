@@ -19,14 +19,28 @@
 
     <section class="workspace" aria-label="Drawing workspace">
       <div class="drawing-column">
+        <div class="canvas-settings">
+          <label for="canvasSize">Canvas size</label>
+          <select id="canvasSize">
+            <option value="message">Message</option>
+            <option value="square">Square</option>
+            <option value="large" selected>Large</option>
+            <option value="custom">Custom</option>
+          </select>
+        </div>
+        <form id="canvasDimensions" class="canvas-dimensions" hidden>
+          <label>Width (px) <input id="canvasWidth" type="number" inputmode="numeric" min="144" max="2400" required></label>
+          <label>Height (px) <input id="canvasHeight" type="number" inputmode="numeric" min="144" max="2400" required></label>
+          <button class="button button-quiet" type="submit">Apply</button>
+        </form>
         <div class="toolbar" role="toolbar" aria-label="Drawing tools">
-          <button class="tool-button active" data-tool="select" type="button" title="Select and move" aria-label="Select and move">↖ <span>Select</span></button>
-          <button class="tool-button" data-tool="freehand" type="button" title="Draw X marks on the grid" aria-label="Draw X marks on the grid">✎ <span>Draw</span></button>
+          <button class="tool-button" data-tool="select" type="button" title="Select and move" aria-label="Select and move">↖ <span>Select</span></button>
+          <button class="tool-button active" data-tool="freehand" type="button" title="Draw X marks on the grid" aria-label="Draw X marks on the grid">✎ <span>Draw</span></button>
           <button class="tool-button" data-tool="rect" type="button" title="Rectangle" aria-label="Rectangle">▱ <span>Rectangle</span></button>
           <button class="tool-button" data-tool="line" type="button" title="Line" aria-label="Line">╱ <span>Line</span></button>
           <button class="tool-button" data-tool="arrow" type="button" title="Arrow" aria-label="Arrow">➜ <span>Arrow</span></button>
           <button class="tool-button" data-tool="text" type="button" title="Text label" aria-label="Text label">T <span>Text</span></button>
-          <button class="tool-button" data-tool="eraser" type="button" title="Erase objects by clicking or dragging over them" aria-label="Eraser">⌫ <span>Eraser</span></button>
+          <button class="tool-button" data-tool="eraser" type="button" title="Erase marks, shapes, or labels by tapping or dragging" aria-label="Eraser">⌫ <span>Eraser</span></button>
           <label class="color-control" title="Drawing color">
             <span>Ink</span><input id="inkColor" type="color" value="#252833" aria-label="Drawing color">
           </label>
@@ -34,11 +48,15 @@
         <div class="canvas-frame" aria-label="Drawing workspace viewport">
           <div class="canvas-world">
             <canvas id="drawingCanvas" width="1200" height="1600" aria-label="Drawing canvas"></canvas>
-            <textarea id="textEditor" class="canvas-text-editor" aria-label="Edit canvas text" rows="1" hidden></textarea>
+            <div id="labelEditor" class="canvas-label-editor" hidden>
+              <textarea id="textEditor" aria-label="Edit canvas text" rows="2"></textarea>
+              <button id="saveLabelButton" class="button button-primary" type="button">Done</button>
+            </div>
           </div>
         </div>
         <div class="canvas-footer">
           <button id="undoButton" class="text-button" type="button" disabled>Undo last action</button>
+          <p id="canvasNotice" role="status" hidden>Part of the sketch is outside the canvas. The full sketch is still used to generate text.</p>
         </div>
       </div>
 
@@ -46,25 +64,29 @@
 
       <aside class="output-column" aria-label="ASCII output">
         <div class="section-heading">
-          <div>
-            <p class="eyebrow">TEXT OUTPUT</p>
-            <h2>ASCII drawing</h2>
-          </div>
-          <span class="status-dot" aria-hidden="true"></span>
+          <h2>ASCII drawing</h2>
+          <label for="textSize">Text size
+            <select id="textSize">
+              <option value="compact">Compact</option>
+              <option value="standard" selected>Standard</option>
+            </select>
+          </label>
         </div>
-        <p class="section-description">Your sketch becomes live text as you draw. Copy the drawing alone or include your optional descriptor.</p>
-        <p class="field-label">Live text preview <span class="optional">generated text · scroll vertically</span></p>
+        <div class="output-actions message-actions">
+          <button id="copyAsciiButton" class="button button-primary" type="button">Copy text</button>
+          <button id="shareButton" class="button button-secondary" type="button" hidden>Share text</button>
+        </div>
+        <p id="statusMessage" class="status-message" role="status"></p>
+        <p id="textNotice" class="output-notice" role="status" hidden></p>
         <div class="ascii-viewport" aria-label="ASCII preview viewport">
           <pre id="asciiPreview" class="ascii-preview is-empty" aria-label="Generated ASCII text">Your ASCII drawing will appear here…</pre>
         </div>
         <label class="field-label" for="descriptor">Descriptor <span class="optional">optional</span></label>
         <textarea id="descriptor" class="descriptor" rows="3" placeholder="Explain anything the drawing alone doesn't show…"></textarea>
         <div class="output-actions">
-          <button id="copyButton" class="button button-primary" type="button">Copy Drawing + Descriptor</button>
-          <button id="copyAsciiButton" class="button button-secondary" type="button">Copy ASCII</button>
+          <button id="copyButton" class="button button-secondary" type="button">Copy with descriptor</button>
           <button id="copyMarkdownButton" class="button button-secondary" type="button">Copy Markdown</button>
         </div>
-        <p id="statusMessage" class="status-message" role="status" aria-live="polite">Nothing copied yet.</p>
       </aside>
     </section>
   </main>
