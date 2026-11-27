@@ -51,3 +51,6 @@ Changing the canvas size keeps your sketch. If any part extends past the smaller
 - [Maintenance v0.9.0](docs/Maintenance-v0.9.0.md)
 
 These are the current working documents. Update them in place according to the established development workflow; use Git history and `git diff` for comparisons rather than creating parallel copies.
+
+- needs a clear button
+- browser memory needs to stay
